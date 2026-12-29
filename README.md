@@ -5,10 +5,10 @@ accounting, caching, routing, and failure handling individually. This project pu
 those responsibilities behind a small OpenAI-style API and measures their effect
 on latency, hypothetical cost, and answer quality.
 
-**Current milestone: Phase 4 — model routing, fallback, retries, and circuit breakers.**
-The core proxy, hashed keys, concurrent limits, token budgets, semantic cache,
-and routing are implemented. Evaluation and the dashboard follow in later phases.
-No end-to-end model benchmark results exist yet.
+**Phase 5 — local cache evaluation.** See the [measured results](#evaluation-results)
+and [reproduction guide](benchmarks/README.md). The gateway supports hashed
+API keys, concurrent limits, token budgets, exact and semantic caching, routing,
+fallback, retries and circuit breakers.
 
 ## Architecture
 
@@ -325,7 +325,7 @@ candidates, but high-volume corpora will need measured indexing and cleanup work
 Semantic similarity can confuse negation, numbers, or related questions requiring
 different answers; the threshold is a tuning parameter, not a correctness proof.
 Use `cache: false` for fresh stochastic output or questions requiring fresh data.
-Phase 5 will measure the threshold/quality tradeoff before claiming savings.
+See the [threshold sweep](#evaluation-results) for measured accuracy and reuse.
 
 ## Design decisions and tradeoffs
 
@@ -364,14 +364,14 @@ Phase 5 will measure the threshold/quality tradeoff before claiming savings.
   latency, including transport overhead. The persisted `latency_ms` measures the
   gateway's time through validation, admission, cache lookup, and inference,
   before the final log commit; it excludes settlement, cache writes, and response transfer.
-  Phase 5 will measure client-side end-to-end latency separately.
+  Phase 5 measures client-side end-to-end latency separately.
 - **Honest usage accounting.** Token counts come from successful provider
   responses; missing or malformed counts cause an upstream error. Failed calls
   record zero because usage is unknown, so totals cannot capture partial upstream
   work. Routing totals include every reported attempt, even rejected cheap output.
   Unknown attempts retain budget allowances but have no invented token usage or cost.
   Monetary estimates use `Decimal` and a `NUMERIC(20,10)` database column.
-  One input/output price pair is supported; per-model prices arrive with evaluation.
+  One input/output price pair is supported. The local benchmark reports tokens and calls.
 
 ## Tests and verification
 
@@ -515,14 +515,40 @@ localhost and pulls the two models; it expects this workspace's `work/ollama` di
 
 ## Evaluation results
 
-Pending Phase 5. No latency, quality, cache-hit, routing, or cost-savings benchmark
-numbers are claimed. That phase will add the dataset, repeated seeded runs,
-baseline comparisons, and a cache-threshold sweep; only actual harness outputs
-will populate the results table.
+The experiment sent **768 sequential HTTP requests** to a local gateway with
+PostgreSQL 17, pgvector, MiniLM and Qwen2.5-0.5B-Instruct Q4_K_M via llama.cpp
+on an Intel i5-12450HX CPU. Each row pools four seeded runs of 48 requests.
+Each run starts with an empty cache and contains 16 short questions, one exact
+repeat and one paraphrase per question. The model was warm and its own prompt
+cache was disabled. All modes used the same single model with routing off.
+
+| Cache threshold | Median | p95 | Hits | Provider calls | Exact match | Incorrect hits |
+|---|---:|---:|---:|---:|---:|---:|
+| off | 510.8 ms | 794.7 ms | 0 (0.0%) | 192 | 176/192 (91.7%) | 0 |
+| 0.80 | 52.1 ms | 671.1 ms | 139 (72.4%) | 53 | 122/192 (63.5%) | 65 |
+| 0.92 | 53.8 ms | 711.6 ms | 116 (60.4%) | 76 | 153/192 (79.7%) | 34 |
+| 0.98 | 414.1 ms | 774.6 ms | 68 (35.4%) | 124 | 172/192 (89.6%) | 8 |
+
+At the default 0.92 threshold, median latency fell **89.5%** and the gateway
+avoided 116 of 192 provider calls. Of those hits, 52 occurred on the first
+appearance of a question in its run, so exact repetition alone cannot explain
+the reduction. Accuracy fell by 12.0 percentage points. For example, with
+seed 11, “Calculate 7 - 5.” returned “2” uncached but “12” on a default
+cache hit. At 0.98, the gateway avoided 35.4% of calls with a smaller accuracy
+drop of 2.1 percentage points. These results leave the configured default unchanged.
+
+Accuracy counts exact short answers after case and punctuation normalization.
+Times include the complete HTTP response for both hits and misses.
+This synthetic workload measures repeated-question caching. It does not
+establish general answer quality, production latency, routing gains or cost savings.
+
+[Run or verify the experiment](benchmarks/README.md) · [Script](benchmarks/run.py) ·
+[Dataset](benchmarks/questions.csv) · [Raw responses](benchmarks/raw.jsonl) ·
+[Summary and per-seed medians](benchmarks/summary.json)
 
 ## Phase 4 review
 
 Review the two model sizes/deadlines in YAML, the short-answer/refusal heuristics,
 conservative worst-case route budget holds, and the per-process circuit scope.
 Cached answers retain serving-model provenance; reported usage includes all
-completed attempts. The next milestone is evaluation. Work pauses here until `next`.
+completed attempts.
